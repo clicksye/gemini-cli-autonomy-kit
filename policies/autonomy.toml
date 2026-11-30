@@ -1,0 +1,136 @@
+# gemini-cli-autonomy-kit: user-tier policy
+#
+# Goal: let Gemini CLI work like a careful autonomous coding agent.
+#   - Reading, searching, testing and building run without a prompt.
+#   - Anything destructive, remote or irreversible still asks you.
+#   - A short list of dangerous commands and secret files is blocked outright.
+#
+# Install to ~/.gemini/policies/ (Windows: %USERPROFILE%\.gemini\policies\).
+# Workspace policies (.gemini/policies inside a project) are currently ignored by
+# Gemini CLI, so this file must live in the user directory.
+#
+# Priority bands used here (0-999, higher wins):
+#   950  deny  - secret files
+#   900  deny  - dangerous commands
+#   800  ask   - destructive, remote or hard-to-undo commands
+#   100  allow - read-only, test and build commands
+#
+# Gemini CLI splits chained commands (&&, ||, ;) and checks every part, and it
+# asks before redirection (>, >>) and command substitution ($(...)) unless a rule
+# opts in. This file opts in nowhere.
+
+# ---------------------------------------------------------------------------
+# 950 deny: secret files
+# ---------------------------------------------------------------------------
+
+[[rule]]
+toolName = ["read_file","write_file","replace"]
+argsPattern = '"file_path":"[^"]*(\.env|\.env\.local|\.env\.development|\.env\.production|\.env\.staging|\.env\.test|oauth_creds\.json|google_accounts\.json|credentials\.json|id_rsa|id_ed25519|\.pem|\.p12|\.pfx|\.netrc|\.npmrc|\.pypirc)"'
+decision = "deny"
+priority = 950
+denyMessage = "Secret and credential files are blocked by gemini-cli-autonomy-kit. Ask the user to handle them."
+
+[[rule]]
+toolName = "run_shell_command"
+commandRegex = '(cat|head|tail|less|more|type|Get-Content|gc|bat|xxd|base64|strings|cp|scp)\s[^"]*(\.env\b|oauth_creds\.json|google_accounts\.json|credentials\.json|id_rsa|id_ed25519|\.pem\b|\.netrc|\.npmrc|\.pypirc)'
+decision = "deny"
+priority = 950
+denyMessage = "Reading or copying secret files from the shell is blocked by gemini-cli-autonomy-kit."
+
+[[rule]]
+toolName = "run_shell_command"
+commandPrefix = ["env","printenv","set","Get-ChildItem env:","gci env:","dir env:"]
+decision = "deny"
+priority = 950
+denyMessage = "Dumping environment variables can leak API keys. Blocked by gemini-cli-autonomy-kit."
+
+# ---------------------------------------------------------------------------
+# 900 deny: dangerous commands
+# ---------------------------------------------------------------------------
+
+[[rule]]
+toolName = "run_shell_command"
+commandPrefix = [
+  "sudo", "su", "doas",
+  "rm -rf /", "rm -rf ~", "rm -rf *", "rm -fr /", "rm -fr ~",
+  "mkfs", "dd", "diskpart", "format",
+  "shutdown", "reboot", "halt", "poweroff", "Stop-Computer", "Restart-Computer",
+  "chmod -R 777", "chown -R",
+  "git push --force", "git push -f", "git push --mirror",
+  "git filter-branch", "git filter-repo",
+  "Set-ExecutionPolicy", "reg delete", "Remove-ItemProperty",
+]
+decision = "deny"
+priority = 900
+denyMessage = "This command is blocked by gemini-cli-autonomy-kit. Ask the user to run it themselves if it is really needed."
+
+[[rule]]
+toolName = "run_shell_command"
+commandRegex = '(curl|wget|iwr|Invoke-WebRequest|irm|Invoke-RestMethod)\s[^"]*\|\s*(sh|bash|zsh|iex|Invoke-Expression|python|python3|node)\b'
+decision = "deny"
+priority = 900
+denyMessage = "Piping downloaded content into a shell or interpreter is blocked by gemini-cli-autonomy-kit."
+
+[[rule]]
+toolName = "run_shell_command"
+commandRegex = 'find\s[^"]*\s-(delete|exec|execdir|ok|okdir)\b'
+decision = "ask_user"
+priority = 900
+
+# ---------------------------------------------------------------------------
+# 800 ask: destructive, remote or hard-to-undo
+# ---------------------------------------------------------------------------
+
+[[rule]]
+toolName = "run_shell_command"
+commandPrefix = [
+  "rm", "rmdir", "del", "erase", "rd", "unlink", "shred",
+  "Remove-Item", "ri",
+  "mv", "move", "Move-Item",
+  "git push", "git reset", "git clean", "git checkout --", "git restore",
+  "git rebase", "git merge", "git stash drop", "git stash clear",
+  "git branch -D", "git branch -d", "git tag -d", "git remote",
+  "npm publish", "npm unpublish", "pnpm publish", "yarn publish",
+  "twine upload", "cargo publish", "gh",
+  "docker", "podman", "kubectl", "terraform", "helm",
+  "kill", "pkill", "killall", "taskkill", "Stop-Process",
+  "ssh", "scp", "rsync",
+  "npm install -g", "npm i -g", "pip install", "pip3 install", "brew", "winget", "choco", "apt", "yum", "dnf",
+]
+decision = "ask_user"
+priority = 800
+
+# ---------------------------------------------------------------------------
+# 100 allow: read-only, test and build commands
+# ---------------------------------------------------------------------------
+
+[[rule]]
+toolName = "run_shell_command"
+commandPrefix = [
+  # look around
+  "ls", "pwd", "tree", "cat", "head", "tail", "wc", "file", "stat",
+  "grep", "rg", "find", "fd", "which", "where", "echo", "date",
+  "diff", "du -", "df -", "sort", "uniq", "cut", "jq",
+  "dir", "Get-ChildItem", "gci", "Get-Content", "gc", "Select-String", "Get-Location",
+  "Test-Path", "Get-Item", "Get-FileHash", "Resolve-Path",
+  # git, local and read-only or easy to undo
+  "git status", "git diff", "git log", "git show", "git blame", "git ls-files",
+  "git rev-parse", "git branch", "git switch", "git checkout -b", "git add", "git commit",
+  "git stash list", "git stash push", "git stash save", "git fetch", "git worktree list",
+  # versions
+  "node --version", "node -v", "npm --version", "npm -v", "python --version",
+  "python3 --version", "go version", "cargo --version", "rustc --version", "gemini --version",
+  # project scripts: test, lint, type-check, build
+  "npm test", "npm run test", "npm run lint", "npm run build", "npm run typecheck",
+  "npm run check", "npm ci",
+  "pnpm test", "pnpm run test", "pnpm lint", "pnpm build",
+  "yarn test", "yarn lint", "yarn build",
+  "npx tsc", "npx vitest", "npx jest", "npx eslint", "npx prettier --check",
+  "node --test", "pytest", "python -m pytest", "python3 -m pytest",
+  "python -m unittest", "python3 -m unittest", "ruff", "mypy", "black --check",
+  "go test", "go build", "go vet", "gofmt -l",
+  "cargo test", "cargo build", "cargo check", "cargo clippy", "cargo fmt --check",
+  "make test", "make check", "make lint", "make build",
+]
+decision = "allow"
+priority = 100
